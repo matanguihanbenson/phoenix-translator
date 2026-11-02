@@ -805,29 +805,6 @@ const DEEPL_ENDPOINT = "https://api-free.deepl.com/v2/translate";
 // GEMINI (fallback when DeepL fails or doesn't support language)
 // ============================================================
 
-const {
-    GoogleGenAI
-} = require("@google/genai");
-
-const geminiApiKeys = process.env.GEMINI_API_KEY
-    .split(",")
-    .map(key => key.trim())
-    .filter(Boolean);
-
-let currentKeyIndex = 0;
-
-function getNextApiKey() {
-    const key = geminiApiKeys[currentKeyIndex];
-    currentKeyIndex = (currentKeyIndex + 1) % geminiApiKeys.length;
-    return key;
-}
-
-function createGeminiClient() {
-    return new GoogleGenAI({
-        apiKey: getNextApiKey()
-    });
-}
-
 async function translateWithGemini(
     text,
     sourceLanguage,
