@@ -811,7 +811,7 @@ const DEEPL_CODE_MAP = {
 };
 
 function toDeepLCode(code) {
-    return DEEPL_CODE_MAP[code] || code;
+    return DEEPL_CODE_MAP[code] || null;
 }
 
 function deeplRequest(text, targetLang, sourceLang = null) {
@@ -891,7 +891,8 @@ async function translateText(
     const protectedData = protectDiscordMarkup(text);
 
     const target = toDeepLCode(targetLanguage);
-    const source = sourceLanguage && sourceLanguage !== "EN" ? toDeepLCode(sourceLanguage) : null;
+    const sourceCandidate = sourceLanguage && sourceLanguage !== "EN" ? toDeepLCode(sourceLanguage) : null;
+    const source = sourceCandidate ? sourceCandidate : null;
 
     try {
         const translated = await deeplRequest(protectedData.text, target, source);
