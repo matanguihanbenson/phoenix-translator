@@ -801,6 +801,144 @@ function getNextDeepLApiKey() {
 
 const DEEPL_ENDPOINT = "https://api-free.deepl.com/v2/translate";
 
+// ============================================================
+// GEMINI (fallback when DeepL fails or doesn't support language)
+// ============================================================
+
+const {
+    GoogleGenAI
+} = require("@google/genai");
+
+const geminiApiKeys = process.env.GEMINI_API_KEY
+    .split(",")
+    .map(key => key.trim())
+    .filter(Boolean);
+
+let currentKeyIndex = 0;
+
+function getNextApiKey() {
+    const key = geminiApiKeys[currentKeyIndex];
+    currentKeyIndex = (currentKeyIndex + 1) % geminiApiKeys.length;
+    return key;
+}
+
+function createGeminiClient() {
+    return new GoogleGenAI({
+        apiKey: getNextApiKey()
+    });
+}
+
+async function translateWithGemini(
+    text,
+    sourceLanguage,
+    targetLanguage,
+    cacheContext = ""
+) {
+    const languageList = Object.entries(CONFIG.LANGUAGE_NAMES)
+        .map(([code, name]) => `${code}: ${name}`)
+        .join(", ");
+
+    const maxRetries = geminiApiKeys.length;
+    let lastError;
+
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+        const gemini = createGeminiClient();
+
+        try {
+            const response = await gemini.models.generateContent({
+                model: "gemini-3.1-flash-lite",
+                contents: `
+You are the official Server 973 Discord translator.
+
+Translate the message below from ${sourceLanguage}
+to ${targetLanguage}.
+
+IMPORTANT RULES:
+
+1. Return ONLY the translation.
+2. Do not explain anything.
+3. Preserve the original meaning.
+4. Preserve the original tone.
+5. Preserve player names exactly.
+6. Preserve numbers exactly.
+7. Preserve dates and times exactly.
+8. Preserve URLs exactly.
+9. Preserve Discord placeholders exactly.
+10. Preserve emojis where appropriate.
+11. Do not translate Discord placeholders such as:
+    [DISCORD_PLACEHOLDER_0]
+    [DISCORD_PLACEHOLDER_1]
+12. Preserve game terminology.
+13. Terms such as KVK, RoW, rally, fortress,
+    server number, alliance names and player names
+    should not be unnecessarily changed.
+14. Do not add quotation marks.
+15. Do not add "Translation:".
+16. Do not censor normal game terminology.
+17. Do not change @ mentions or Discord formatting.
+18. If the message is already effectively in the target language,
+    return it naturally without unnecessary rewriting.
+
+Source language:
+${sourceLanguage}
+
+Target language:
+${targetLanguage}
+
+Message:
+${text}
+`,
+                config: {
+                    temperature: 0.2,
+                    maxOutputTokens: 1000
+                }
+            });
+
+            let translated = response.text;
+
+            if (!translated) {
+                throw new Error("Gemini returned no text.");
+            }
+
+            translated = translated.trim();
+
+            // Remove accidental Markdown code fences.
+            translated = translated.replace(/^```[a-zA-Z]*\s*/g, "");
+            translated = translated.replace(/\s*```$/g, "");
+            translated = translated.trim();
+
+            return translated;
+
+        } catch (error) {
+            lastError = error;
+            const msg = error.message || "";
+
+            if (
+                attempt < maxRetries - 1 &&
+                (
+                    msg.includes("RESOURCE_EXHAUSTED") ||
+                    msg.includes("429") ||
+                    msg.includes("UNAVAILABLE") ||
+                    msg.includes("503") ||
+                    msg.includes("quota") ||
+                    msg.includes("limit")
+                )
+            ) {
+                console.warn(
+                    `⚠️ Gemini key ${attempt + 1}/${maxRetries} failed, rotating to next key...`
+                );
+                continue;
+            }
+
+            throw error;
+        }
+    }
+
+    throw lastError;
+}
+
+// ============================================================
+
 // Languages DeepL free API actually supports (target_lang)
 const DEEPL_SUPPORTED_TARGETS = new Set([
     "BG", "CS", "DA", "DE", "EL", "EN", "ES", "ET", "FI", "FR", "GA",
@@ -906,42 +1044,68 @@ async function translateText(
 
     const protectedData = protectDiscordMarkup(text);
 
-    // Resolve DeepL target code from language name (e.g. "Russian" -> "RU")
+    // --- Try DeepL first ---
     const target = DEEPL_TARGET_BY_NAME[targetLanguage];
 
-    // Skip languages DeepL doesn't support
-    if (!target) {
+    if (target) {
+        // Resolve source code from name; omit if EN or unsupported (let DeepL auto-detect)
+        let source = null;
+        for (const [code, name] of Object.entries(CONFIG.LANGUAGE_NAMES)) {
+            if (name === sourceLanguage && DEEPL_TARGET_BY_CODE[code]) {
+                source = DEEPL_TARGET_BY_CODE[code];
+                break;
+            }
+        }
+
+        try {
+            const translated = await deeplRequest(protectedData.text, target, source);
+            const restored = restoreDiscordMarkup(translated, protectedData.placeholders);
+
+            translationCache.set(cacheKey, restored);
+            trimCache(translationCache, CONFIG.CACHE_SIZE);
+
+            console.log(
+                `✨ Translated: ${sourceLanguage} -> ${targetLanguage} [DeepL]` +
+                (cacheContext ? ` [${cacheContext}]` : "")
+            );
+
+            return restored;
+        } catch (error) {
+            console.warn(
+                `⚠️ DeepL failed for ${sourceLanguage} -> ${targetLanguage}, falling back to Gemini: ${error.message}`
+            );
+        }
+    } else {
         console.log(
-            `⏭️ Skipping ${targetLanguage} — not supported by DeepL` +
+            `⏭️ DeepL does not support ${targetLanguage}, using Gemini fallback` +
             (cacheContext ? ` [${cacheContext}]` : "")
         );
-        return null;
     }
 
-    // Resolve source code from name; omit if EN or unsupported (let DeepL auto-detect)
-    let source = null;
-    for (const [code, name] of Object.entries(CONFIG.LANGUAGE_NAMES)) {
-        if (name === sourceLanguage && DEEPL_TARGET_BY_CODE[code]) {
-            source = DEEPL_TARGET_BY_CODE[code];
-            break;
-        }
-    }
-
+    // --- Gemini fallback ---
     try {
-        const translated = await deeplRequest(protectedData.text, target, source);
+        const translated = await translateWithGemini(
+            protectedData.text,
+            sourceLanguage,
+            targetLanguage,
+            cacheContext
+        );
         const restored = restoreDiscordMarkup(translated, protectedData.placeholders);
 
         translationCache.set(cacheKey, restored);
         trimCache(translationCache, CONFIG.CACHE_SIZE);
 
         console.log(
-            `✨ Translated: ${sourceLanguage} -> ${targetLanguage}` +
+            `✨ Translated: ${sourceLanguage} -> ${targetLanguage} [Gemini fallback]` +
             (cacheContext ? ` [${cacheContext}]` : "")
         );
 
         return restored;
     } catch (error) {
-        console.error("❌ DeepL translation error:", error.message);
+        console.error(
+            `❌ All translation failed for ${sourceLanguage} -> ${targetLanguage}:`,
+            error.message
+        );
         throw error;
     }
 }
