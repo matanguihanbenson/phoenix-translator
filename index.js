@@ -817,7 +817,6 @@ function toDeepLCode(code) {
 function deeplRequest(text, targetLang, sourceLang = null) {
     return new Promise((resolve, reject) => {
         const params = new URLSearchParams({
-            auth_key: getNextDeepLApiKey(),
             text: text,
             target_lang: targetLang
         });
@@ -830,6 +829,7 @@ function deeplRequest(text, targetLang, sourceLang = null) {
         const req = https.request(DEEPL_ENDPOINT, {
             method: "POST",
             headers: {
+                "Authorization": `DeepL-Auth-Key ${getNextDeepLApiKey()}`,
                 "Content-Type": "application/x-www-form-urlencoded",
                 "Content-Length": Buffer.byteLength(body)
             }
