@@ -825,11 +825,13 @@ function deeplRequest(text, targetLang, sourceLang = null) {
             params.append("source_lang", sourceLang);
         }
 
+        const body = params.toString();
+
         const req = https.request(DEEPL_ENDPOINT, {
             method: "POST",
             headers: {
                 "Content-Type": "application/x-www-form-urlencoded",
-                "Content-Length": Buffer.byteLength(params)
+                "Content-Length": Buffer.byteLength(body)
             }
         }, res => {
             let data = "";
@@ -848,7 +850,7 @@ function deeplRequest(text, targetLang, sourceLang = null) {
             });
         });
         req.on("error", reject);
-        req.write(params);
+        req.write(body);
         req.end();
     });
 }
