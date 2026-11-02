@@ -801,17 +801,33 @@ function getNextDeepLApiKey() {
 
 const DEEPL_ENDPOINT = "https://api-free.deepl.com/v2/translate";
 
-// Map your language codes to DeepL codes
-const DEEPL_CODE_MAP = {
-    EN: "EN", RU: "RU", FIL: "TL", ZH: "ZH", ES: "ES",
-    ID: "ID", FR: "FR", DE: "DE", TH: "TH", AR: "AR",
-    PT: "PT", JA: "JA", KO: "KO", VI: "VI", TR: "TR",
-    HI: "HI", IT: "IT", PL: "PL", NL: "NL", SV: "SV",
-    UK: "UK", FA: "FA", MS: "MS"
-};
+// Languages DeepL free API actually supports (target_lang)
+const DEEPL_SUPPORTED_TARGETS = new Set([
+    "BG", "CS", "DA", "DE", "EL", "EN", "ES", "ET", "FI", "FR", "GA",
+    "HU", "ID", "IT", "JA", "KO", "LT", "LV", "NB", "NL", "PL", "PT",
+    "RO", "RU", "SK", "SL", "SV", "TR", "UK", "ZH"
+]);
 
-function toDeepLCode(code) {
-    return DEEPL_CODE_MAP[code] || null;
+// Your language code -> DeepL target code, filtered to supported ones only
+const DEEPL_TARGET_BY_CODE = {};
+for (const [code] of Object.entries(CONFIG.LANGUAGE_NAMES)) {
+    const mapped = {
+        EN: "EN", RU: "RU", ZH: "ZH", ES: "ES", ID: "ID",
+        FR: "FR", DE: "DE", PT: "PT", JA: "JA", KO: "KO",
+        TR: "TR", IT: "IT", PL: "PL", NL: "NL", SV: "SV",
+        UK: "UK"
+    }[code];
+    if (mapped && DEEPL_SUPPORTED_TARGETS.has(mapped)) {
+        DEEPL_TARGET_BY_CODE[code] = mapped;
+    }
+}
+
+// Language name -> DeepL code (your code passes names like "Russian", not codes)
+const DEEPL_TARGET_BY_NAME = {};
+for (const [code, name] of Object.entries(CONFIG.LANGUAGE_NAMES)) {
+    if (DEEPL_TARGET_BY_CODE[code]) {
+        DEEPL_TARGET_BY_NAME[name] = DEEPL_TARGET_BY_CODE[code];
+    }
 }
 
 function deeplRequest(text, targetLang, sourceLang = null) {
@@ -890,9 +906,26 @@ async function translateText(
 
     const protectedData = protectDiscordMarkup(text);
 
-    const target = toDeepLCode(targetLanguage);
-    const sourceCandidate = sourceLanguage && sourceLanguage !== "EN" ? toDeepLCode(sourceLanguage) : null;
-    const source = sourceCandidate ? sourceCandidate : null;
+    // Resolve DeepL target code from language name (e.g. "Russian" -> "RU")
+    const target = DEEPL_TARGET_BY_NAME[targetLanguage];
+
+    // Skip languages DeepL doesn't support
+    if (!target) {
+        console.log(
+            `⏭️ Skipping ${targetLanguage} — not supported by DeepL` +
+            (cacheContext ? ` [${cacheContext}]` : "")
+        );
+        return null;
+    }
+
+    // Resolve source code from name; omit if EN or unsupported (let DeepL auto-detect)
+    let source = null;
+    for (const [code, name] of Object.entries(CONFIG.LANGUAGE_NAMES)) {
+        if (name === sourceLanguage && DEEPL_TARGET_BY_CODE[code]) {
+            source = DEEPL_TARGET_BY_CODE[code];
+            break;
+        }
+    }
 
     try {
         const translated = await deeplRequest(protectedData.text, target, source);
