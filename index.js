@@ -986,17 +986,98 @@ function deeplRequest(text, targetLang, sourceLang = null) {
     });
 }
 
+/**
+ * Detect the language of a text.
+ *
+ * Uses Gemini for accuracy. The old heuristic was too naive (e.g. the
+ * Spanish word "a" matched the English marker " a " and was treated as
+ * English). Falls back to a conservative heuristic only if Gemini is
+ * unavailable.
+ */
 async function detectLanguage(text) {
+    const languageList = Object.entries(CONFIG.LANGUAGE_NAMES)
+        .map(([code, name]) => `${code}: ${name}`)
+        .join(", ");
+
+    const maxRetries = geminiApiKeys.length;
+    let lastError;
+
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+        const gemini = createGeminiClient();
+
+        try {
+            const response = await gemini.models.generateContent({
+                model: CONFIG.GEMINI_MODEL,
+                contents:
+                    `Detect the language of this text. ` +
+                    `Reply with ONLY the language code ` +
+                    `from this list: ${languageList}. ` +
+                    `If unknown, reply EN.\n\n` +
+                    `Text: ${text.slice(0, 500)}`,
+                config: {
+                    temperature: 0,
+                    maxOutputTokens: 5
+                }
+            });
+
+            const detected =
+                (response.text || "").trim().toUpperCase();
+
+            if (!detected || !CONFIG.LANGUAGE_NAMES[detected]) {
+                return "EN";
+            }
+
+            return detected;
+
+        } catch (error) {
+            lastError = error;
+            const msg = error.message || "";
+
+            if (
+                attempt < maxRetries - 1 &&
+                (
+                    msg.includes("RESOURCE_EXHAUSTED") ||
+                    msg.includes("429") ||
+                    msg.includes("UNAVAILABLE") ||
+                    msg.includes("503") ||
+                    msg.includes("quota") ||
+                    msg.includes("limit")
+                )
+            ) {
+                continue;
+            }
+
+            console.warn(
+                "⚠️ Gemini detection failed, using heuristic:",
+                msg
+            );
+
+            return heuristicDetectLanguage(text);
+        }
+    }
+
+    console.warn(
+        "⚠️ Gemini detection exhausted, using heuristic:",
+        lastError && lastError.message
+    );
+
+    return heuristicDetectLanguage(text);
+}
+
+/**
+ * Conservative fallback used only when Gemini detection is unavailable.
+ * Returns "NON_EN" when unsure so translation is attempted instead of
+ * being skipped.
+ */
+function heuristicDetectLanguage(text) {
     const trimmed = text.trim().toLowerCase();
     if (trimmed.length === 0) return "EN";
 
-    // Cheap heuristic: if it contains common English words, assume EN.
-    // DeepL auto-detects source when source_lang is omitted in translateText,
-    // so this is mostly used to decide whether translation is even needed.
     const englishMarkers = [
-        " the ", " and ", " is ", " to ", " of ", " a ", " i ", " you ",
-        " that ", " it ", " he ", " she ", " we ", " they ", " on ", " in ", " for "
+        " the ", " and ", " is ", " are ", " you ", " what ", " this ",
+        " that ", " with ", " have ", " will ", " from ", " they ", " she ", " he "
     ];
+
     const looksEnglish = englishMarkers.some(m => trimmed.includes(m));
     return looksEnglish ? "EN" : "NON_EN";
 }
