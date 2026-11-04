@@ -811,6 +811,9 @@ async function translateWithGemini(
     targetLanguage,
     cacheContext = ""
 ) {
+    const sourceLabel =
+        sourceLanguage || "the original language";
+
     const languageList = Object.entries(CONFIG.LANGUAGE_NAMES)
         .map(([code, name]) => `${code}: ${name}`)
         .join(", ");
@@ -823,11 +826,11 @@ async function translateWithGemini(
 
         try {
             const response = await gemini.models.generateContent({
-                model: "gemini-3.1-flash-lite",
+                model: CONFIG.GEMINI_MODEL,
                 contents: `
 You are the official Server 973 Discord translator.
 
-Translate the message below from ${sourceLanguage}
+Translate the message below from ${sourceLabel}
 to ${targetLanguage}.
 
 IMPORTANT RULES:
@@ -857,7 +860,7 @@ IMPORTANT RULES:
     return it naturally without unnecessary rewriting.
 
 Source language:
-${sourceLanguage}
+${sourceLabel}
 
 Target language:
 ${targetLanguage}
@@ -989,10 +992,10 @@ function deeplRequest(text, targetLang, sourceLang = null) {
 /**
  * Detect the language of a text.
  *
- * Uses Gemini for accuracy. The old heuristic was too naive (e.g. the
- * Spanish word "a" matched the English marker " a " and was treated as
- * English). Falls back to a conservative heuristic only if Gemini is
- * unavailable.
+ * Uses Gemini for accuracy. Returns null when detection is unavailable
+ * or ambiguous. Callers must treat null as "unknown" and translate with
+ * auto-detection instead of assuming the text is English — guessing was
+ * causing real non-English messages to be skipped.
  */
 async function detectLanguage(text) {
     const languageList = Object.entries(CONFIG.LANGUAGE_NAMES)
@@ -1024,7 +1027,9 @@ async function detectLanguage(text) {
                 (response.text || "").trim().toUpperCase();
 
             if (!detected || !CONFIG.LANGUAGE_NAMES[detected]) {
-                return "EN";
+                // Unknown/ambiguous result. Do not assume English —
+                // return null so callers translate with auto-detect.
+                return null;
             }
 
             return detected;
@@ -1048,38 +1053,20 @@ async function detectLanguage(text) {
             }
 
             console.warn(
-                "⚠️ Gemini detection failed, using heuristic:",
+                "⚠️ Gemini detection failed, translating with auto-detect:",
                 msg
             );
 
-            return heuristicDetectLanguage(text);
+            return null;
         }
     }
 
     console.warn(
-        "⚠️ Gemini detection exhausted, using heuristic:",
+        "⚠️ Gemini detection exhausted, translating with auto-detect:",
         lastError && lastError.message
     );
 
-    return heuristicDetectLanguage(text);
-}
-
-/**
- * Conservative fallback used only when Gemini detection is unavailable.
- * Returns "NON_EN" when unsure so translation is attempted instead of
- * being skipped.
- */
-function heuristicDetectLanguage(text) {
-    const trimmed = text.trim().toLowerCase();
-    if (trimmed.length === 0) return "EN";
-
-    const englishMarkers = [
-        " the ", " and ", " is ", " are ", " you ", " what ", " this ",
-        " that ", " with ", " have ", " will ", " from ", " they ", " she ", " he "
-    ];
-
-    const looksEnglish = englishMarkers.some(m => trimmed.includes(m));
-    return looksEnglish ? "EN" : "NON_EN";
+    return null;
 }
 
 async function translateText(
@@ -1088,12 +1075,14 @@ async function translateText(
     targetLanguage,
     cacheContext = ""
 ) {
+    const sourceLabel = sourceLanguage || "auto";
+
     const cacheKey =
         `${sourceLanguage}|${targetLanguage}|${text}`;
 
     if (translationCache.has(cacheKey)) {
         console.log(
-            `💾 Cache hit: ${sourceLanguage} -> ${targetLanguage}` +
+            `💾 Cache hit: ${sourceLabel} -> ${targetLanguage}` +
             (cacheContext ? ` [${cacheContext}]` : "")
         );
 
@@ -1123,14 +1112,14 @@ async function translateText(
             trimCache(translationCache, CONFIG.CACHE_SIZE);
 
             console.log(
-                `✨ Translated: ${sourceLanguage} -> ${targetLanguage} [DeepL]` +
+                `✨ Translated: ${sourceLabel} -> ${targetLanguage} [DeepL]` +
                 (cacheContext ? ` [${cacheContext}]` : "")
             );
 
             return restored;
         } catch (error) {
             console.warn(
-                `⚠️ DeepL failed for ${sourceLanguage} -> ${targetLanguage}, falling back to Gemini: ${error.message}`
+                `⚠️ DeepL failed for ${sourceLabel} -> ${targetLanguage}, falling back to Gemini: ${error.message}`
             );
         }
     } else {
@@ -1154,14 +1143,14 @@ async function translateText(
         trimCache(translationCache, CONFIG.CACHE_SIZE);
 
         console.log(
-            `✨ Translated: ${sourceLanguage} -> ${targetLanguage} [Gemini fallback]` +
+            `✨ Translated: ${sourceLabel} -> ${targetLanguage} [Gemini fallback]` +
             (cacheContext ? ` [${cacheContext}]` : "")
         );
 
         return restored;
     } catch (error) {
         console.error(
-            `❌ All translation failed for ${sourceLanguage} -> ${targetLanguage}:`,
+            `❌ All translation failed for ${sourceLabel} -> ${targetLanguage}:`,
             error.message
         );
         throw error;
@@ -1186,7 +1175,7 @@ async function sendTranslation(
     const languageName =
         getLanguageName(languageCode);
     const sourceLanguageName =
-        getLanguageName(sourceLanguageCode);
+        getLanguageName(sourceLanguageCode) || "Unknown";
 
     const sourceEmbed = new EmbedBuilder()
         .setColor(0xED4245)
@@ -1545,8 +1534,10 @@ async function translateForMember(text, targetLanguageCode, cacheContext = "") {
     const targetLanguage =
         getLanguageName(targetLanguageCode);
 
-    // Detect the actual language of the message.
-    let sourceCode = "EN";
+    // Detect the actual language of the message. null means
+    // detection was unavailable — translate anyway and let the
+    // provider auto-detect the source instead of skipping.
+    let sourceCode = null;
     try {
         sourceCode = await detectLanguage(text);
     } catch (error) {
@@ -1557,11 +1548,12 @@ async function translateForMember(text, targetLanguageCode, cacheContext = "") {
     }
 
     const sourceLanguage =
-        getLanguageName(sourceCode);
+        sourceCode ? getLanguageName(sourceCode) : null;
 
-    // If the message is already in the member's language
-    // (or undetected), no translation is needed.
-    if (sourceCode === targetLanguageCode) {
+    // If the message is already in the member's language,
+    // no translation is needed. When the language is unknown,
+    // never skip — translate and let the provider detect it.
+    if (sourceCode && sourceCode === targetLanguageCode) {
         return {
             needed: false,
             code: targetLanguageCode,
